@@ -168,6 +168,19 @@ out_today: sensor.wattseek_output_energy_today
 
 Alternatively set `prefix: sensor.<your_device>` and the card derives the entity ids itself.
 
+### Outage schedule (optional)
+
+With the [Svitlo Yeah](https://github.com/ALERTua/ha-svitlo-yeah) integration installed, point `outage` at its *Electricity* sensor and the card shows a strip under the header: whether the power is on or off by the schedule and until when, what comes next, and a 24-hour timeline. An emergency outage turns the strip red. If the inverter sees no grid while the schedule says there should be power, the strip warns about it.
+
+```yaml
+outage: sensor.kyivska_oblast_5_2_electricity
+# derived from `outage` by default; set them if your entity ids differ
+outage_planned: calendar.kyivska_oblast_5_2_planned_outages
+outage_scheduled: calendar.kyivska_oblast_5_2_scheduled_outages
+```
+
+Confirmed (planned) outages take priority. After the last confirmed one the card falls back to the weekly schedule and marks those times as probable (hatched on the timeline).
+
 ## Troubleshooting
 
 | Symptom | What to check |

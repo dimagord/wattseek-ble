@@ -1,4 +1,4 @@
-/* WattSeek Flow Card v1.6 — animated energy flow for WattSeek hybrid inverters */
+/* WattSeek Flow Card v1.7 — animated energy flow for WattSeek hybrid inverters */
 class WattseekFlowCard extends HTMLElement {
   static getStubConfig() { return { prefix: "sensor.koridor_invertor" }; }
   setConfig(c) {
@@ -15,7 +15,8 @@ class WattseekFlowCard extends HTMLElement {
       faults: p + "_faults", alarms: p + "_alarms", stage: p + "_charging_stage",
       pv_today: p + "_pv_energy_today", grid_today: p + "_grid_import_today", out_today: p + "_output_energy_today",
       power: sw + "_remote_power", chg_current: sl + "_ac_charging_current",
-      capacity_kwh: 5, battery_invert: false, soc2: null, soc2_label: "з інвертора"
+      capacity_kwh: 5, battery_invert: false, soc2: null, soc2_label: "з інвертора",
+      outage: null, outage_planned: null, outage_scheduled: null
     }, c);
     if (!this.shadowRoot) this.attachShadow({ mode: "open" });
     this._built = false;
@@ -80,10 +81,30 @@ svg{width:100%;height:auto;display:block}
 .cv{fill:var(--primary-text-color);font-size:13px;font-weight:700;text-anchor:middle;cursor:pointer}
 .cv.pend{fill:#fbbf24}
 .blink{animation:ledb 1s steps(1) infinite}
+.out{margin:4px 0 6px;padding:9px 11px 6px;border-radius:12px;background:rgba(127,127,127,.08);border:1px solid transparent;cursor:pointer}
+.out.on{background:rgba(52,211,153,.08)} .out.off{background:rgba(248,113,113,.09)}
+.out.em{background:rgba(239,68,68,.16);border-color:rgba(239,68,68,.6)}
+.oh{display:flex;align-items:center;gap:10px}
+.oi{font-size:20px;line-height:1}
+.out.em .oi{animation:bl 1s infinite}
+.oh b{display:block;font-size:14.5px;line-height:1.25} .oh span{font-size:11.5px;color:var(--secondary-text-color)}
+.ow{font-size:11px;color:#fbbf24;margin-top:4px}
+.tl{position:relative;height:10px;border-radius:5px;margin-top:8px;background:rgba(52,211,153,.4);overflow:hidden}
+.tl i{position:absolute;top:0;bottom:0;background:#f87171}
+.tl i.prob{background:repeating-linear-gradient(135deg,rgba(248,113,113,.8) 0 4px,rgba(248,113,113,.35) 4px 8px)}
+.tl i.em{background:#dc2626}
+.tk{position:relative;height:13px;margin-top:2px;font-size:9.5px;color:var(--secondary-text-color)}
+.tk s{position:absolute;transform:translateX(-50%);text-decoration:none;white-space:nowrap}
+.tk s.l0{transform:none}
 @keyframes ledb{50%{opacity:.12}}
 </style>
 <ha-card>
  <div class="hd"><div class="tt"></div><div class="chips"><div class="chip" id="cOn" data-e="online" title="Історія зв'язку з інвертором"><i></i><span></span></div><div class="chip" id="cGr" data-e="gridok" title="Історія світла"><i></i><span></span></div></div></div>
+ <div class="out" id="out" data-e="outage" style="display:none" title="Графік відключень">
+  <div class="oh"><div class="oi" id="oI"></div><div><b id="oT"></b><span id="oS"></span></div></div>
+  <div class="ow" id="oW"></div>
+  <div class="tl" id="oTl"></div><div class="tk" id="oTk"></div>
+ </div>
  <svg viewBox="0 0 400 330">
   <defs>
    <linearGradient id="gInv" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#eef0f3"/><stop offset=".55" stop-color="#c9ced6"/><stop offset="1" stop-color="#9aa1ac"/></linearGradient>
@@ -161,6 +182,89 @@ svg{width:100%;height:auto;display:block}
     this._built = true;
   }
   _upd() { if (this._h) this.hass = this._h; }
+  // Outage schedule (Svitlo Yeah): planned = DTEK's confirmed outages for the published days,
+  // scheduled = the weekly queue schedule, used only after the last confirmed outage ("probable").
+  async _outFetch(ids, sig) {
+    this._oBusy = true;
+    try {
+      const a = new Date(Date.now() - 86400000).toISOString(), b = new Date(Date.now() + 2 * 86400000).toISOString();
+      const get = id => this._h.states[id]
+        ? this._h.callApi("GET", `calendars/${id}?start=${encodeURIComponent(a)}&end=${encodeURIComponent(b)}`)
+        : Promise.resolve([]);
+      const ts = x => x ? Date.parse(x.dateTime || x.date) : NaN;
+      const map = (l, k) => (l || []).map(v => ({ s: ts(v.start), e: ts(v.end), k })).filter(v => v.s < v.e);
+      const [p, q] = await Promise.all(ids.map(get));
+      this._oP = map(p, "plan"); this._oQ = map(q, "prob");
+    } catch (e) { /* keep the last good schedule */ }
+    this._oSig = sig; this._oAt = Date.now(); this._oBusy = false; this._upd();
+  }
+  _outRender(gridok, gridKnown) {
+    const c = this._c, $ = id => this.shadowRoot.getElementById(id), box = $("out");
+    const es = c.outage && this._h.states[c.outage];
+    if (!es) { box.style.display = "none"; return; }
+    box.style.display = "";
+    const cal = (k, suf) => c[k] || c.outage.replace(/^sensor\./, "calendar.").replace(/_electricity$/, suf);
+    const ids = [cal("outage_planned", "_planned_outages"), cal("outage_scheduled", "_scheduled_outages")];
+    const now = Date.now(), H = 3600000;
+    const sig = [c.outage, ...ids].map(i => { const s = this._h.states[i]; return s ? s.last_updated : ""; }).join("|");
+    if (!this._oBusy && (sig !== this._oSig || now - (this._oAt || 0) > 15 * 60000)) this._outFetch(ids, sig);
+    const P = this._oP || [], Q = this._oQ || [], A = es.attributes || {}, st = es.state;
+    let cov = -Infinity;
+    P.forEach(v => { cov = Math.max(cov, v.e); });
+    const segs = Q.filter(v => v.s >= cov).concat(P);
+    const emEnd = Date.parse(A.event_end);
+    if (st === "emergency") segs.push({ s: Math.min(Date.parse(A.event_start) || now, now), e: emEnd > now ? emEnd : now + H, k: "em" });
+    const rank = { prob: 0, plan: 1, em: 2 }, m = [];
+    segs.slice().sort((x, y) => x.s - y.s).forEach(v => {
+      const l = m[m.length - 1];
+      if (l && v.s <= l.e + 60000) { l.e = Math.max(l.e, v.e); if (rank[v.k] > rank[l.k]) l.k = v.k; } else m.push(Object.assign({}, v));
+    });
+    const p2 = n => String(n).padStart(2, "0");
+    const day0 = new Date(now).setHours(0, 0, 0, 0);
+    const fmt = t => {
+      const d = new Date(t), dd = Math.round((new Date(t).setHours(0, 0, 0, 0) - day0) / 864e5), hm = p2(d.getHours()) + ":" + p2(d.getMinutes());
+      if (hm === "00:00" && dd >= 1) return dd === 1 ? "24:00" : "завтра 24:00";
+      return dd === 0 ? hm : dd === 1 ? "завтра " + hm : d.toLocaleDateString("uk-UA", { day: "numeric", month: "short" }) + " " + hm;
+    };
+    const dur = ms => { const mi = Math.max(0, Math.round(ms / 60000)), h = Math.floor(mi / 60), r = mi % 60; return h ? (r ? `${h} год ${r} хв` : `${h} год`) : `${r} хв`; };
+    const cur = m.find(v => v.s <= now && v.e > now), nxt = m.find(v => v.s > now);
+    const maybe = v => v && v.k === "prob" ? " (ймовірно)" : "";
+    let cls, icon, title, sub, warn = "";
+    if (st === "emergency") {
+      cls = "em"; icon = "🚨"; title = "Аварійне відключення зараз";
+      sub = emEnd > now ? `орієнтовно до ${fmt(emEnd)} · ще ${dur(emEnd - now)}` : "час відновлення невідомий";
+    } else if (cur || st === "planned_outage") {
+      const end = cur ? cur.e : emEnd, after = isFinite(end) ? m.find(v => v.s > end) : null;
+      cls = "off"; icon = "🕯️";
+      title = isFinite(end) ? `Світла немає до ${fmt(end)}${maybe(cur)}` : "Зараз відключення за графіком";
+      sub = isFinite(end) ? `ще ${dur(end - now)}` + (after ? ` · потім світло до ${fmt(after.s)}${maybe(after)}` : " · потім світло") : "";
+      if (gridKnown && gridok) warn = "Фактично світло вже є";
+    } else {
+      cls = "on"; icon = "💡";
+      title = nxt ? `Світло є до ${fmt(nxt.s)}${maybe(nxt)}` : "Світло є";
+      sub = nxt ? `ще ${dur(nxt.s - now)} · потім немає до ${fmt(nxt.e)}` : "відключень у графіку немає";
+      if (gridKnown && !gridok) warn = "⚠️ За графіком світло має бути, але його немає — можливо, аварійне";
+    }
+    box.className = "out " + cls;
+    $("oI").textContent = icon; $("oT").textContent = title; $("oS").textContent = sub;
+    $("oW").textContent = warn; $("oW").style.display = warn ? "" : "none";
+    // 24-hour strip from now: green = power, red = outage, hatched = probable (weekly schedule).
+    const W = 24 * H, pc = t => (Math.max(0, Math.min(W, t - now)) / W * 100).toFixed(1);
+    let bar = "";
+    segs.slice().sort((x, y) => rank[x.k] - rank[y.k]).forEach(v => {
+      if (v.e <= now || v.s >= now + W) return;
+      bar += `<i class="${v.k}" style="left:${pc(v.s)}%;width:${(pc(v.e) - pc(v.s)).toFixed(1)}%"></i>`;
+    });
+    let tk = '<s class="l0" style="left:0">зараз</s>';
+    const d = new Date(now); d.setMinutes(0, 0, 0);
+    do d.setHours(d.getHours() + 1); while (d.getHours() % 3);
+    for (; d.getTime() < now + W; d.setHours(d.getHours() + 3)) {
+      const x = +pc(d.getTime());
+      if (x > 10 && x < 95) tk += `<s style="left:${x}%">${p2(d.getHours())}:00</s>`;
+    }
+    if (bar !== this._oBar) { $("oTl").innerHTML = bar; this._oBar = bar; }
+    if (tk !== this._oTk) { $("oTk").innerHTML = tk; this._oTk = tk; }
+  }
   _togglePower() {
     const id = this._c.power, s = this._s(id);
     if (s === "off") { this._h.callService("switch", "turn_on", { entity_id: id }); return; }
@@ -300,6 +404,8 @@ svg{width:100%;height:auto;display:block}
       $("cMn").classList.toggle("dis", i <= 0);
       $("cPl").classList.toggle("dis", i < 0 || i >= o.length - 1);
     }
+    const gs = this._s(c.gridok);
+    this._outRender(gridok, online && (gs === "on" || gs === "off"));
     this._flow("pv", "pPv", "#fbbf24", pv, false);
     this._flow("gr", "pGr", "#60a5fa", gridok ? grid : 0, grid < 0);
     this._flow("ld", "pLd", "#a78bfa", load, false);
