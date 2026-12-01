@@ -1,9 +1,10 @@
-/* WattSeek Flow Card v1.2 — animated energy flow for WattSeek hybrid inverters */
+/* WattSeek Flow Card v1.6 — animated energy flow for WattSeek hybrid inverters */
 class WattseekFlowCard extends HTMLElement {
   static getStubConfig() { return { prefix: "sensor.koridor_invertor" }; }
   setConfig(c) {
     const p = c.prefix || "sensor.koridor_invertor";
     const b = p.replace(/^sensor\./, "binary_sensor.");
+    const sw = p.replace(/^sensor\./, "switch."), sl = p.replace(/^sensor\./, "select.");
     this._c = Object.assign({
       title: "Енергосистема",
       pv: p + "_pv_power", grid: p + "_grid_power", load: p + "_load_power",
@@ -13,7 +14,8 @@ class WattseekFlowCard extends HTMLElement {
       problem: b + "_problem", status: p + "_status",
       faults: p + "_faults", alarms: p + "_alarms", stage: p + "_charging_stage",
       pv_today: p + "_pv_energy_today", grid_today: p + "_grid_import_today", out_today: p + "_output_energy_today",
-      capacity_kwh: 5, battery_invert: false
+      power: sw + "_remote_power", chg_current: sl + "_ac_charging_current",
+      capacity_kwh: 5, battery_invert: false, soc2: null, soc2_label: "з інвертора"
     }, c);
     if (!this.shadowRoot) this.attachShadow({ mode: "open" });
     this._built = false;
@@ -39,6 +41,9 @@ ha-card{overflow:hidden;position:relative;padding:16px 16px 12px;color:var(--pri
 .chip i{width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block}
 .chip.ok{color:#34d399;background:rgba(52,211,153,.13)} .chip.bad{color:#f87171;background:rgba(248,113,113,.13)}
 .chip.bad i{animation:bl 1.2s infinite}
+.chip[data-e]{cursor:pointer;transition:filter .2s,transform .1s}
+.chip[data-e]:hover{filter:brightness(1.25)}
+.chip[data-e]:active{transform:scale(.95)}
 @keyframes bl{50%{opacity:.25}}
 svg{width:100%;height:auto;display:block}
 .ln{fill:none;stroke:rgba(127,127,127,.22);stroke-width:2.5;stroke-linecap:round}
@@ -57,11 +62,28 @@ svg{width:100%;height:auto;display:block}
 .st{border-radius:12px;padding:8px 10px;background:rgba(127,127,127,.08)}
 .st b{display:block;font-size:15px} .st span{font-size:11px;color:var(--secondary-text-color)}
 .dim{opacity:.45}
+.s2{cursor:pointer}
+.s2 text{font-family:inherit}
+.s2v{font-size:13px;font-weight:700;fill:var(--secondary-text-color)}
+.ctl{cursor:pointer}
+.pwr{fill:var(--ha-card-background,var(--card-background-color));stroke-width:2.5;transition:stroke .3s}
+.ctl:hover .pwr{fill:rgba(127,127,127,.12)}
+.ctl.armed .pwr{animation:arm .8s infinite}
+@keyframes arm{50%{stroke-width:5.5}}
+.cl{font-size:9.5px;fill:var(--secondary-text-color);font-weight:600}
+.pill{fill:rgba(127,127,127,.10);stroke:rgba(251,191,36,.45);stroke-width:1.2}
+.stp{cursor:pointer}
+.stp circle{fill:rgba(251,191,36,.16);transition:fill .2s}
+.stp:hover circle{fill:rgba(251,191,36,.34)}
+.stp text{fill:#fbbf24;font-size:16px;font-weight:700;text-anchor:middle}
+.stp.dis{opacity:.25;pointer-events:none}
+.cv{fill:var(--primary-text-color);font-size:13px;font-weight:700;text-anchor:middle;cursor:pointer}
+.cv.pend{fill:#fbbf24}
 .blink{animation:ledb 1s steps(1) infinite}
 @keyframes ledb{50%{opacity:.12}}
 </style>
 <ha-card>
- <div class="hd"><div class="tt"></div><div class="chips"><div class="chip" id="cOn"><i></i><span></span></div><div class="chip" id="cGr"><i></i><span></span></div></div></div>
+ <div class="hd"><div class="tt"></div><div class="chips"><div class="chip" id="cOn" data-e="online" title="Історія зв'язку з інвертором"><i></i><span></span></div><div class="chip" id="cGr" data-e="gridok" title="Історія світла"><i></i><span></span></div></div></div>
  <svg viewBox="0 0 400 330">
   <defs>
    <linearGradient id="gInv" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#eef0f3"/><stop offset=".55" stop-color="#c9ced6"/><stop offset="1" stop-color="#9aa1ac"/></linearGradient>
@@ -103,8 +125,24 @@ svg{width:100%;height:auto;display:block}
    <circle id="ring" r="40" fill="none" stroke="#34d399" stroke-width="5" stroke-linecap="round" transform="rotate(-90)" stroke-dasharray="251.3" stroke-dashoffset="251.3" style="transition:stroke-dashoffset 1s,stroke .5s"/>
    <text class="v" y="-6" id="tSoc"></text><text class="sub" y="9" id="tBt"></text><text class="l" y="23" id="tBl">Батарея</text>
   </g>
+  <g class="s2" id="gSoc2" data-e="soc2" style="display:none">
+   <text class="sub" id="tSoc2l" x="248" y="274" text-anchor="start"></text>
+   <text class="s2v" id="tSoc2" x="248" y="291" text-anchor="start"></text>
+  </g>
   <text class="sub" x="52" y="222" text-anchor="middle" id="tGv"></text>
   <text class="sub" x="348" y="222" text-anchor="middle" id="tOv"></text>
+  <g id="bPw" class="ctl" transform="translate(40,42)">
+   <circle id="pwC" class="pwr" r="20" stroke="#6b7280"/>
+   <path id="pwI" fill="#6b7280" transform="translate(-10.2,-10.2) scale(.85)" d="M16.56,5.44L15.11,6.89C16.84,7.94 18,9.83 18,12A6,6 0 0,1 12,18A6,6 0 0,1 6,12C6,9.83 7.16,7.94 8.88,6.88L7.44,5.44C5.36,6.88 4,9.28 4,12A8,8 0 0,0 12,20A8,8 0 0,0 20,12C20,9.28 18.64,6.88 16.56,5.44M13,3H11V13H13V3Z"/>
+   <text class="cl" id="tPw" x="-22" y="36" text-anchor="start"></text>
+  </g>
+  <g id="cCur" transform="translate(340,42)">
+   <rect class="pill" x="-48" y="-17" width="96" height="34" rx="17"/>
+   <g class="stp" id="cMn"><circle cx="-31" r="13"/><text x="-31" y="5.5">−</text></g>
+   <text class="cv" id="tCur" y="4.5" data-e="chg_current">—</text>
+   <g class="stp" id="cPl"><circle cx="31" r="13"/><text x="31" y="5.5">+</text></g>
+   <text class="cl" x="48" y="36" text-anchor="end">⚡ Струм заряду</text>
+  </g>
  </svg>
  <div class="ft">
   <div class="st" data-e="pv_today"><b id="fPv"></b><span>☀️ Сонце сьогодні</span></div>
@@ -116,8 +154,41 @@ svg{width:100%;height:auto;display:block}
       const ev = new Event("hass-more-info", { bubbles: true, composed: true });
       ev.detail = { entityId: this._c[el.dataset.e] }; this.dispatchEvent(ev);
     }));
+    r.getElementById("bPw").addEventListener("click", () => this._togglePower());
+    r.getElementById("cMn").addEventListener("click", e => { e.stopPropagation(); this._step(-1); });
+    r.getElementById("cPl").addEventListener("click", e => { e.stopPropagation(); this._step(1); });
     this._flows = {};
     this._built = true;
+  }
+  _upd() { if (this._h) this.hass = this._h; }
+  _togglePower() {
+    const id = this._c.power, s = this._s(id);
+    if (s === "off") { this._h.callService("switch", "turn_on", { entity_id: id }); return; }
+    if (s !== "on") return;
+    clearTimeout(this._armT);
+    if (!this._armed) {
+      this._armed = true; this._upd();
+      this._armT = setTimeout(() => { this._armed = false; this._upd(); }, 4000);
+      return;
+    }
+    this._armed = false;
+    this._h.callService("switch", "turn_off", { entity_id: id });
+    this._upd();
+  }
+  _step(d) {
+    const id = this._c.chg_current, s = this._h && this._h.states[id];
+    if (!s) return;
+    const o = s.attributes.options || [];
+    if (!o.length) return;
+    let i = o.indexOf(this._curPend || s.state); if (i < 0) i = 0;
+    i = Math.max(0, Math.min(o.length - 1, i + d));
+    this._curPend = o[i]; this._curSent = false; this._upd();
+    clearTimeout(this._curT); clearTimeout(this._curX);
+    this._curT = setTimeout(() => {
+      this._curSent = true;
+      this._h.callService("select", "select_option", { entity_id: id, option: this._curPend });
+      this._curX = setTimeout(() => { this._curPend = null; this._upd(); }, 10000);
+    }, 1200);
   }
   _flow(key, pathId, color, watts, reverse) {
     const g = this.shadowRoot.getElementById("dots");
@@ -159,6 +230,13 @@ svg{width:100%;height:auto;display:block}
     $("tSoc").textContent = Math.round(soc) + "%";
     $("tBt").textContent = this._w(bat);
     $("tBl").textContent = Math.abs(bat) < 5 ? "Очікування" : bat > 0 ? "Розряд" : "Заряд";
+    const g2 = $("gSoc2");
+    if (c.soc2) {
+      const v2 = parseFloat(this._s(c.soc2));
+      g2.style.display = "";
+      $("tSoc2l").textContent = c.soc2_label;
+      $("tSoc2").textContent = isNaN(v2) ? "н/д" : Math.round(v2) + "%";
+    } else g2.style.display = "none";
     const ring = $("ring");
     ring.setAttribute("stroke-dashoffset", (251.3 * (1 - Math.max(0, Math.min(100, soc)) / 100)).toFixed(1));
     const sc = soc <= 20 ? "#f87171" : soc <= 45 ? "#fbbf24" : "#34d399";
@@ -204,6 +282,24 @@ svg{width:100%;height:auto;display:block}
     const cg = $("cGr"); cg.className = "chip " + (gridok ? "ok" : "bad"); cg.querySelector("span").textContent = gridok ? "Світло є" : "Світла немає";
     const kwh = id => { const v = this._n(id); return v.toFixed(v >= 10 ? 1 : 2) + " кВт·год"; };
     $("fPv").textContent = kwh(c.pv_today); $("fGr").textContent = kwh(c.grid_today); $("fOut").textContent = kwh(c.out_today);
+    // Corner controls: inverter power (top-left) and AC charging current (top-right).
+    const pwSt = c.power && h.states[c.power], pwS = this._s(c.power);
+    $("bPw").style.display = pwSt ? "" : "none";
+    const armed = this._armed && pwS === "on";
+    const pcol = armed ? "#f87171" : pwS === "on" ? "#34d399" : pwS === "off" ? "#f87171" : "#6b7280";
+    $("bPw").classList.toggle("armed", armed);
+    $("pwC").setAttribute("stroke", pcol); $("pwI").setAttribute("fill", pcol);
+    $("tPw").textContent = armed ? "Ще раз — вимкнути" : pwS === "on" ? "Живлення: увімк." : pwS === "off" ? "Живлення: вимк." : "Живлення: н/д";
+    const cuSt = c.chg_current && h.states[c.chg_current];
+    $("cCur").style.display = cuSt ? "" : "none";
+    if (cuSt) {
+      if (this._curPend && this._curSent && cuSt.state === this._curPend) { this._curPend = null; clearTimeout(this._curX); }
+      const val = this._curPend || cuSt.state, o = cuSt.attributes.options || [], i = o.indexOf(val);
+      $("tCur").textContent = val === "unavailable" ? "н/д" : val;
+      $("tCur").classList.toggle("pend", !!this._curPend);
+      $("cMn").classList.toggle("dis", i <= 0);
+      $("cPl").classList.toggle("dis", i < 0 || i >= o.length - 1);
+    }
     this._flow("pv", "pPv", "#fbbf24", pv, false);
     this._flow("gr", "pGr", "#60a5fa", gridok ? grid : 0, grid < 0);
     this._flow("ld", "pLd", "#a78bfa", load, false);
