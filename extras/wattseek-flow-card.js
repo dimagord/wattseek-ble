@@ -1,4 +1,4 @@
-/* WattSeek Flow Card v1.7 — animated energy flow for WattSeek hybrid inverters */
+/* WattSeek Flow Card v1.8 — animated energy flow for WattSeek hybrid inverters */
 class WattseekFlowCard extends HTMLElement {
   static getStubConfig() { return { prefix: "sensor.koridor_invertor" }; }
   setConfig(c) {
@@ -16,7 +16,7 @@ class WattseekFlowCard extends HTMLElement {
       pv_today: p + "_pv_energy_today", grid_today: p + "_grid_import_today", out_today: p + "_output_energy_today",
       power: sw + "_remote_power", chg_current: sl + "_ac_charging_current",
       capacity_kwh: 5, battery_invert: false, soc2: null, soc2_label: "з інвертора",
-      outage: null, outage_planned: null, outage_scheduled: null
+      outage: null, outage_planned: null, outage_scheduled: null, outage_calendar: null
     }, c);
     if (!this.shadowRoot) this.attachShadow({ mode: "open" });
     this._built = false;
@@ -182,9 +182,12 @@ svg{width:100%;height:auto;display:block}
     this._built = true;
   }
   _upd() { if (this._h) this.hass = this._h; }
-  // Outage schedule (Svitlo Yeah): planned = DTEK's confirmed outages for the published days,
-  // scheduled = the weekly queue schedule, used only after the last confirmed outage ("probable").
-  async _outFetch(ids, sig) {
+  // Outage schedule, two sources:
+  // - Svitlo Yeah: planned = DTEK's confirmed outages for the published days,
+  //   scheduled = the weekly queue schedule, used only after the last confirmed outage ("probable").
+  // - DTEK KREM Outages (`outage` = its *_address_status sensor): one calendar holding the schedule,
+  //   possible outages (uid "-possible-") and outages DTEK reports for the house (uid "-address-").
+  async _outFetch(ids, sig, krem) {
     this._oBusy = true;
     try {
       const a = new Date(Date.now() - 86400000).toISOString(), b = new Date(Date.now() + 2 * 86400000).toISOString();
@@ -193,8 +196,15 @@ svg{width:100%;height:auto;display:block}
         : Promise.resolve([]);
       const ts = x => x ? Date.parse(x.dateTime || x.date) : NaN;
       const map = (l, k) => (l || []).map(v => ({ s: ts(v.start), e: ts(v.end), k })).filter(v => v.s < v.e);
-      const [p, q] = await Promise.all(ids.map(get));
-      this._oP = map(p, "plan"); this._oQ = map(q, "prob");
+      if (krem) {
+        const l = await get(ids[0]) || [], uid = v => v.uid || "";
+        this._oP = map(l.filter(v => !uid(v).includes("-possible-") && !uid(v).includes("-address-")), "plan")
+          .concat(map(l.filter(v => uid(v).includes("-address-")), "em"));
+        this._oQ = map(l.filter(v => uid(v).includes("-possible-")), "prob");
+      } else {
+        const [p, q] = await Promise.all(ids.map(get));
+        this._oP = map(p, "plan"); this._oQ = map(q, "prob");
+      }
     } catch (e) { /* keep the last good schedule */ }
     this._oSig = sig; this._oAt = Date.now(); this._oBusy = false; this._upd();
   }
@@ -203,12 +213,18 @@ svg{width:100%;height:auto;display:block}
     const es = c.outage && this._h.states[c.outage];
     if (!es) { box.style.display = "none"; return; }
     box.style.display = "";
-    const cal = (k, suf) => c[k] || c.outage.replace(/^sensor\./, "calendar.").replace(/_electricity$/, suf);
-    const ids = [cal("outage_planned", "_planned_outages"), cal("outage_scheduled", "_scheduled_outages")];
+    const krem = (es.attributes.options || []).includes("stabilization");
+    const cal = (k, re, suf) => c[k] || c.outage.replace(/^sensor\./, "calendar.").replace(re, suf);
+    const ids = krem ? [cal("outage_calendar", /_address_status$/, "_outages")]
+      : [cal("outage_planned", /_electricity$/, "_planned_outages"), cal("outage_scheduled", /_electricity$/, "_scheduled_outages")];
     const now = Date.now(), H = 3600000;
     const sig = [c.outage, ...ids].map(i => { const s = this._h.states[i]; return s ? s.last_updated : ""; }).join("|");
-    if (!this._oBusy && (sig !== this._oSig || now - (this._oAt || 0) > 15 * 60000)) this._outFetch(ids, sig);
-    const P = this._oP || [], Q = this._oQ || [], A = es.attributes || {}, st = es.state;
+    if (!this._oBusy && (sig !== this._oSig || now - (this._oAt || 0) > 15 * 60000)) this._outFetch(ids, sig, krem);
+    const P = this._oP || [], Q = this._oQ || [], A = Object.assign({}, es.attributes);
+    // KREM: an outage DTEK reports for the house overrides the schedule; a stabilization one is the schedule itself.
+    const st = !krem ? es.state : !A.active || es.state === "none" ? "normal"
+      : es.state === "stabilization" ? "planned_outage" : "emergency";
+    if (krem) { A.event_start = A.start; A.event_end = A.end; }
     let cov = -Infinity;
     P.forEach(v => { cov = Math.max(cov, v.e); });
     const segs = Q.filter(v => v.s >= cov).concat(P);
@@ -231,7 +247,8 @@ svg{width:100%;height:auto;display:block}
     const maybe = v => v && v.k === "prob" ? " (ймовірно)" : "";
     let cls, icon, title, sub, warn = "";
     if (st === "emergency") {
-      cls = "em"; icon = "🚨"; title = "Аварійне відключення зараз";
+      cls = "em"; icon = "🚨";
+      title = krem ? ({ emergency: "Екстрене відключення зараз", planned: "Планові роботи зараз" }[es.state] || "Аварійне відключення зараз") : "Аварійне відключення зараз";
       sub = emEnd > now ? `орієнтовно до ${fmt(emEnd)} · ще ${dur(emEnd - now)}` : "час відновлення невідомий";
     } else if (cur || st === "planned_outage") {
       const end = cur ? cur.e : emEnd, after = isFinite(end) ? m.find(v => v.s > end) : null;

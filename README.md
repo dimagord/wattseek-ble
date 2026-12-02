@@ -181,6 +181,14 @@ outage_scheduled: calendar.kyivska_oblast_5_2_scheduled_outages
 
 Confirmed (planned) outages take priority. After the last confirmed one the card falls back to the weekly schedule and marks those times as probable (hatched on the timeline).
 
+**DTEK Kyiv region (KREM).** Svitlo Yeah reads a community copy of the DTEK schedule, which has no emergency outages. For an address served by DTEK KREM, the [DTEK KREM Outages](https://github.com/NetZhizni/ha-dtek-krem-outages) integration reads the outage DTEK reports for the house itself, with its estimated restoration time. Point `outage` at its *Address status* sensor and the card switches to it: an emergency outage or planned works for the house turn the strip red with the restoration time, and the schedule and possible outages come from its calendar.
+
+```yaml
+outage: sensor.home_address_status
+# derived from `outage` by default
+outage_calendar: calendar.home_outages
+```
+
 ## Troubleshooting
 
 | Symptom | What to check |
