@@ -233,9 +233,21 @@ class WattSeekBLEDevice:
             self._session.transparent_read(start, count), expect_fc=FC_TRANSPARENT
         )
         try:
-            return parse_transparent_registers(frame.payload)
+            regs = parse_transparent_registers(frame.payload)
         except ProtocolError as err:
             raise WattSeekBLEError(str(err)) from err
+        if len(regs) != count:
+            # The reply belongs to another request: the logger answered late
+            # and every later read is now off by one reply, so values land in
+            # the wrong registers (settings read as garbage, e.g. the charge
+            # current turning "unknown"). Drop the orphan replies before the
+            # next request instead of staying shifted until the next reconnect.
+            self.request_errors += 1
+            self._stale = True
+            raise WattSeekBLEError(
+                f"reply has {len(regs)} registers, expected {count}: out of sync"
+            )
+        return regs
 
     async def async_write_register(self, addr: int, value: int) -> None:
         """Write a single inverter holding register over the TRANSPARENT tunnel."""
