@@ -129,6 +129,7 @@ Raw state/fault/alarm codes are available as disabled-by-default diagnostic sens
 | Switch to battery voltage | 46.0–58.0 V, must be below CV | 16 |
 | Grid low / high voltage | APP/GEN 90–154 / 264–280 V, UPS 170–200 / 264 V | 22 / 23 |
 | Remote power | on / off | — |
+| Disable remote power control | button; works only while remote power is on | — |
 
 **Not exposed on purpose:** output voltage/frequency, battery type, grid-tie feed-in, factory reset.
 

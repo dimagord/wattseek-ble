@@ -97,6 +97,11 @@
       "remote_power": {
         "name": "Remote Power"
       }
+    },
+    "button": {
+      "release_remote_power": {
+        "name": "Disable Remote Power Control"
+      }
     }
   }
 }
