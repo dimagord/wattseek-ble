@@ -31,6 +31,10 @@ COMMAND_TIMEOUT = 8.0
 # wrong addresses. Wait this long before the next request so a late frame
 # arrives while nothing is pending and gets dropped.
 LATE_RESPONSE_GRACE = 2.0
+# A frame identical to the previous one and this close behind it is a second
+# delivery of the same notification, not a new answer: a real round trip takes
+# ~0.5 s.
+DUPLICATE_WINDOW = 0.25
 HANDSHAKE_TIMEOUT = 10.0
 
 
@@ -57,6 +61,8 @@ class WattSeekBLEDevice:
         self.request_errors = 0
         self._expect_fc: int | None = None
         self._stale = False
+        self._last_raw = b""
+        self._last_raw_at = 0.0
 
     def reset_timing(self) -> None:
         self.rtts = []
@@ -79,12 +85,17 @@ class WattSeekBLEDevice:
         if self._connected and self._client and self._client.is_connected:
             return False
         _LOGGER.debug("connecting to %s", self.address)
+        # Let go of the previous client first. If the link is still up at the
+        # Bluetooth stack level, an abandoned client stays subscribed and every
+        # notification is delivered once more per abandoned client.
+        await self.disconnect()
         client = await self._establish(use_services_cache=True)
         self._stale = False
         self._buffer.clear()
         self._expected = 0
+        self._last_raw = b""
         try:
-            await client.start_notify(CHAR_UUID, self._on_notify)
+            await client.start_notify(CHAR_UUID, self._notify_handler(client))
         except BleakError as err:
             # Seen after the logger reboots: BlueZ keeps a stale GATT database
             # for the device, the connection succeeds but the characteristic
@@ -98,12 +109,9 @@ class WattSeekBLEDevice:
                 await client.clear_cache()
             except Exception as clear_err:  # noqa: BLE001 - best effort
                 _LOGGER.debug("clear_cache failed: %s", clear_err)
-            try:
-                await client.disconnect()
-            except Exception:  # noqa: BLE001 - best effort
-                pass
+            await self.disconnect()
             client = await self._establish(use_services_cache=False)
-            await client.start_notify(CHAR_UUID, self._on_notify)
+            await client.start_notify(CHAR_UUID, self._notify_handler(client))
         self._session = AppSession()
         await self._handshake()
         self._connected = True
@@ -121,7 +129,9 @@ class WattSeekBLEDevice:
         self._client = client
         return client
 
-    def _on_disconnect(self, _client) -> None:
+    def _on_disconnect(self, client) -> None:
+        if self._client is not None and client is not self._client:
+            return  # an abandoned client; the current link is unaffected
         _LOGGER.debug("disconnected from %s", self.address)
         self._connected = False
         if self._future and not self._future.done():
@@ -129,15 +139,31 @@ class WattSeekBLEDevice:
 
     async def disconnect(self) -> None:
         self._connected = False
-        if self._client and self._client.is_connected:
-            try:
-                await self._client.stop_notify(CHAR_UUID)
-            except BleakError:
-                pass
-            await self._client.disconnect()
-        self._client = None
+        client, self._client = self._client, None
+        if client is None:
+            return
+        # Also when the client already reports "disconnected": it may still hold
+        # its notification subscription.
+        try:
+            if client.is_connected:
+                await client.stop_notify(CHAR_UUID)
+        except Exception as err:  # noqa: BLE001 - best effort
+            _LOGGER.debug("stop_notify failed: %s", err)
+        try:
+            await client.disconnect()
+        except Exception as err:  # noqa: BLE001 - best effort
+            _LOGGER.debug("disconnect failed: %s", err)
 
     # -- notify reassembly -------------------------------------------------
+    def _notify_handler(self, client):
+        """Callback bound to one client; frames from any other are dropped."""
+
+        def handler(char, data: bytearray) -> None:
+            if client is self._client:
+                self._on_notify(char, data)
+
+        return handler
+
     def _on_notify(self, _char, data: bytearray) -> None:
         _LOGGER.debug("notify <- %s", data.hex())
         self._buffer += data
@@ -153,6 +179,11 @@ class WattSeekBLEDevice:
             self._deliver(raw)
 
     def _deliver(self, raw: bytes) -> None:
+        now = time.monotonic()
+        duplicate = raw == self._last_raw and now - self._last_raw_at < DUPLICATE_WINDOW
+        self._last_raw, self._last_raw_at = raw, now
+        if duplicate:
+            return
         try:
             frame = parse_frame(raw)
         except ProtocolError as err:
